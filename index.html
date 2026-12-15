@@ -70,8 +70,13 @@ button:disabled{opacity:.5;cursor:default}
 .chip{background:var(--bg);border:1px solid var(--line);border-radius:999px;padding:5px 12px;font-size:14px}
 .chip.you{border-color:#fff}
 .chip.empty{border-style:dashed;color:var(--mute)}
+.chip{display:inline-flex;align-items:center;gap:2px}
+.chip .del{min-height:28px;min-width:28px;padding:0;margin:-4px -8px -4px 2px;background:transparent;color:var(--mute);font-size:17px;font-weight:400;border-radius:999px}
+.chip .del:hover{color:var(--pink);background:var(--panel)}
+#delBox{margin-top:14px;padding-top:14px;border-top:1px solid var(--line)}
 .side{display:grid;gap:16px}
 .link{display:flex;gap:8px}
+.link button{flex:none;white-space:nowrap}
 .link input{font-size:14px}
 .status{font-size:13px;color:var(--mute);min-height:1.4em}
 .hide{display:none!important}
@@ -153,7 +158,13 @@ button:disabled{opacity:.5;cursor:default}
     </div>
     <div class="side">
       <div class="panel"><h2>가장 많이 겹치는 날</h2><div class="best" id="best"></div></div>
-      <div class="panel"><h2>참여자</h2><div class="chips" id="people"></div></div>
+      <div class="panel"><h2>참여자</h2><div class="chips" id="people"></div>
+        <form id="delBox" class="hide" novalidate>
+          <p id="delMsg" style="font-size:15px"></p>
+          <div class="row"><div><label for="delPw">삭제 비밀번호</label><input id="delPw" type="password" inputmode="numeric" autocomplete="off" maxlength="20"></div><button type="submit" id="delBtn">삭제</button><button type="button" class="ghost" id="delNo">취소</button></div>
+          <p class="err" id="delErr"></p>
+        </form>
+      </div>
       <div class="panel">
         <h2>초대 링크</h2>
         <div class="link"><input id="linkOut" readonly aria-label="초대 링크"><button type="button" id="copyBtn">복사</button></div>
@@ -179,7 +190,7 @@ const firebaseConfig = {
 };
 /* ================================================================================ */
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
-import { getFirestore, doc as fDoc, collection as fCol, getDoc, setDoc, onSnapshot as fSnap } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import { getFirestore, doc as fDoc, collection as fCol, getDoc, setDoc, deleteDoc, onSnapshot as fSnap } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 {
 const BASE = "";
 const configured = !!(firebaseConfig.apiKey && firebaseConfig.projectId);
@@ -188,7 +199,8 @@ if (configured) { try { F = getFirestore(initializeApp(firebaseConfig)); } catch
 const store = F && {
   doc: p => ({
     get: () => getDoc(fDoc(F, p)).then(s => ({ exists: s.exists(), data: () => s.data() })),
-    set: v => setDoc(fDoc(F, p), v)
+    set: v => setDoc(fDoc(F, p), v),
+    delete: () => deleteDoc(fDoc(F, p))
   }),
   collection: p => ({
     onSnapshot: (cb, err) => fSnap(fCol(F, p), s => cb({ docs: s.docs.map(d => ({ id: d.id, data: () => d.data() })) }), err)
@@ -213,6 +225,8 @@ const db = store;
 const dbP = Promise.resolve(store);
 const NO_DB = configured ? "저장소에 연결하지 못했어요. 인터넷 연결을 확인해 주세요." : "아직 Firebase 설정이 비어 있어요. index.html 위쪽의 firebaseConfig를 채워 주세요.";
 
+const DELETE_PW = "1212";
+let seenMine = false, delTarget = null;
 let pid = null, poll = null, rows = [], me = null, myDays = new Set(), myMode = "yes", unsub = null;
 let saveTimer = null, saving = false, dirty = false;
 
@@ -297,10 +311,18 @@ async function openPoll(id){
   unsub = d.collection(`polls/${id}/responses`).onSnapshot(s => {
     if (pid !== id) return;
     rows = s.docs.map(x => Object.assign({id:x.id}, x.data()));
-    if (me && !saving && !saveTimer && !dirty) {
+    if (me) {
       const r = rows.find(x => x.id === keyOf(me));
-      if (r) { myDays = new Set(r.days || []); myMode = r.mode === "no" ? "no" : "yes"; }
+      if (r) {
+        seenMine = true;
+        if (!saving && !saveTimer && !dirty) { myDays = new Set(r.days || []); myMode = r.mode === "no" ? "no" : "yes"; }
+      } else if (seenMine && !saving) {
+        clearTimeout(saveTimer); saveTimer = null; dirty = false;
+        ls.del("me:"+id); me = null; seenMine = false; myDays = new Set(); myMode = "yes";
+        $("#jErr").textContent = "참여자 목록에서 이름이 삭제됐어요. 다시 들어오려면 이름을 입력해 주세요.";
+      }
     }
+    if (delTarget && !rows.some(x => x.id === delTarget.id)) closeDel();
     renderPoll();
   }, () => message("응답을 불러오지 못했어요."));
   renderPoll();
@@ -370,7 +392,7 @@ function renderPoll(){
   const chips = rows.slice().sort((p, q) => (p.at||0) - (q.at||0)).map(r => {
     const k = r.id === mk ? myDays.size : (r.days || []).length;
     const no = (r.id === mk ? myMode : r.mode) === "no";
-    return `<span class="chip ${r.id === mk ? "you" : ""}">${esc(r.name)} · ${no ? "안 되는 날 " : ""}${k}일</span>`;
+    return `<span class="chip ${r.id === mk ? "you" : ""}">${esc(r.name)} · ${no ? "안 되는 날 " : ""}${k}일<button type="button" class="del" data-id="${esc(r.id)}" aria-label="${esc(r.name)} 삭제" title="이름 삭제">×</button></span>`;
   });
   for (let i = n; i < size; i++) chips.push(`<span class="chip empty">미참여</span>`);
   $("#people").innerHTML = chips.join("");
@@ -401,6 +423,7 @@ async function save(){
   if (saving) { dirty = true; return; }
   saving = true;
   const id = pid, name = me;
+  if (!id || !name) { saving = false; dirty = false; return; }
   try {
     await db.doc(`polls/${id}/responses/${keyOf(name)}`).set({name, days:[...myDays].sort((p,q)=>p-q), mode:myMode, at:(rows.find(r=>r.id===keyOf(name))||{}).at || Date.now()});
     $("#saveStatus").textContent = "저장됨";
@@ -411,10 +434,38 @@ async function save(){
   if (dirty) { dirty = false; save(); }
 }
 
+function closeDel(){ delTarget = null; $("#delBox").classList.add("hide"); $("#delPw").value = ""; $("#delErr").textContent = ""; }
+$("#people").addEventListener("click", e => {
+  const b = e.target.closest(".del");
+  if (!b) return;
+  const r = rows.find(x => x.id === b.dataset.id);
+  if (!r) return;
+  delTarget = r;
+  $("#delMsg").textContent = `'${r.name}' 님을 참여자에서 삭제할까요? 체크한 날짜도 함께 지워져요.`;
+  $("#delErr").textContent = ""; $("#delPw").value = "";
+  $("#delBox").classList.remove("hide"); $("#delPw").focus();
+});
+$("#delNo").addEventListener("click", closeDel);
+$("#delBox").addEventListener("submit", async e => {
+  e.preventDefault();
+  if (!delTarget) return;
+  if ($("#delPw").value !== DELETE_PW) { $("#delErr").textContent = "비밀번호가 맞지 않아요."; $("#delPw").select(); return; }
+  const t = delTarget, mine = me && t.id === keyOf(me);
+  $("#delBtn").disabled = true;
+  try {
+    if (mine) { clearTimeout(saveTimer); saveTimer = null; dirty = false; }
+    await db.doc(`polls/${pid}/responses/${t.id}`).delete();
+    closeDel();
+    if (mine) { ls.del("me:"+pid); me = null; seenMine = false; myDays = new Set(); myMode = "yes"; $("#jName").value = ""; renderPoll(); }
+  } catch(ex) { $("#delErr").textContent = "삭제하지 못했어요. Firebase 규칙이 최신인지 확인해 주세요."; }
+  $("#delBtn").disabled = false;
+});
+
 let pendingName = null;
 function enter(name){
   me = name; ls.set("me:"+pid, name); ls.set("lastName", name);
   const r = rows.find(x => x.id === keyOf(name));
+  seenMine = !!r;
   myDays = new Set(r ? r.days || [] : []); myMode = r && r.mode === "no" ? "no" : "yes";
   $("#dupBox").classList.add("hide"); $("#jErr").textContent = "";
   renderPoll();
@@ -441,7 +492,7 @@ $("#joinForm").addEventListener("submit", async e => {
 });
 $("#dupYes").addEventListener("click", () => pendingName && enter(pendingName));
 $("#dupNo").addEventListener("click", () => { $("#dupBox").classList.add("hide"); $("#jName").select(); });
-$("#leaveBtn").addEventListener("click", () => { ls.del("me:"+pid); me = null; myDays = new Set(); myMode = "yes"; $("#jName").value = ""; renderPoll(); $("#jName").focus(); });
+$("#leaveBtn").addEventListener("click", () => { ls.del("me:"+pid); me = null; seenMine = false; closeDel(); myDays = new Set(); myMode = "yes"; $("#jName").value = ""; renderPoll(); $("#jName").focus(); });
 $("#copyBtn").addEventListener("click", async () => {
   const v = $("#linkOut").value;
   try { await navigator.clipboard.writeText(v); $("#copyMsg").textContent = "복사했어요. 참여자들에게 보내 주세요."; }
